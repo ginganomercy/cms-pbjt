@@ -85,7 +85,7 @@ jobs:
             \$SUDO cp /tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf "${NGINX_CONF_DIR}/cms.pbjt.ac.id.conf"
             \$SUDO rm -rf "${DEPLOY_DIR}/scripts"
             \$SUDO cp -r /tmp/pbjt-cms-deploy/scripts "${DEPLOY_DIR}/scripts"
-            \$SUDO chmod +x "${DEPLOY_DIR}/scripts/"*.mjs
+            \$SUDO chmod +x "${DEPLOY_DIR}/scripts/"*.mjs "${DEPLOY_DIR}/scripts/"*.sh
             \$SUDO rm -rf /tmp/pbjt-cms-deploy
 
             \$SUDO bash -c '
