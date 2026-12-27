@@ -98,21 +98,21 @@ export async function authenticate() {
  */
 export async function ensureCollection(token, collectionConfig) {
   const name = collectionConfig.collection;
-  try {
-    await apiRequest(`/collections/${name}`, { token });
+  const listResp = await apiRequest('/collections', { token });
+  const exists = Array.isArray(listResp?.data) && listResp.data.some((c) => c.collection === name);
+
+  if (exists) {
     console.log(`[SKIP] Collection '${name}' already exists.`);
-  } catch (err) {
-    if (err.status !== 403 && err.status !== 404) {
-      throw err;
-    }
-    await apiRequest('/collections', {
-      method: 'POST',
-      token,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(collectionConfig),
-    });
-    console.log(`[OK] Created collection '${name}'.`);
+    return;
   }
+
+  await apiRequest('/collections', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(collectionConfig),
+  });
+  console.log(`[OK] Created collection '${name}'.`);
 }
 
 /**
@@ -120,60 +120,62 @@ export async function ensureCollection(token, collectionConfig) {
  */
 export async function ensureField(token, collectionName, fieldConfig) {
   const fieldName = fieldConfig.field;
-  try {
-    await apiRequest(`/fields/${collectionName}/${fieldName}`, { token });
+  const listResp = await apiRequest(`/fields/${collectionName}`, { token });
+  const exists = Array.isArray(listResp?.data) && listResp.data.some((f) => f.field === fieldName);
+
+  if (exists) {
     console.log(`  [SKIP] Field '${collectionName}.${fieldName}' exists.`);
-  } catch (err) {
-    if (err.status !== 404) {
-      throw err;
-    }
-    await apiRequest(`/fields/${collectionName}`, {
-      method: 'POST',
-      token,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fieldConfig),
-    });
-    console.log(`  [OK] Created field '${collectionName}.${fieldName}'.`);
+    return;
   }
+
+  await apiRequest(`/fields/${collectionName}`, {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fieldConfig),
+  });
+  console.log(`  [OK] Created field '${collectionName}.${fieldName}'.`);
 }
 
 /**
  * Ensure M2O file relation is registered with directus_files.
  */
 export async function ensureFileRelation(token, collectionName, fieldName) {
-  try {
-    await apiRequest(`/relations/${collectionName}/${fieldName}`, { token });
+  const listResp = await apiRequest('/relations?limit=-1', { token });
+  const exists =
+    Array.isArray(listResp?.data) &&
+    listResp.data.some((r) => r.collection === collectionName && r.field === fieldName);
+
+  if (exists) {
     console.log(`  [SKIP] Relation '${collectionName}.${fieldName} -> directus_files' exists.`);
-  } catch (err) {
-    if (err.status !== 404) {
-      throw err;
-    }
-    await apiRequest('/relations', {
-      method: 'POST',
-      token,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        collection: collectionName,
-        field: fieldName,
-        related_collection: 'directus_files',
-        schema: {
-          table: collectionName,
-          column: fieldName,
-          foreign_key_table: 'directus_files',
-          foreign_key_column: 'id',
-          on_update: 'NO ACTION',
-          on_delete: 'SET NULL',
-        },
-        meta: {
-          many_collection: collectionName,
-          many_field: fieldName,
-          one_collection: 'directus_files',
-          one_deselect_action: 'nullify',
-        },
-      }),
-    });
-    console.log(`  [OK] Created relation '${collectionName}.${fieldName} -> directus_files'.`);
+    return;
   }
+
+  await apiRequest('/relations', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      collection: collectionName,
+      field: fieldName,
+      related_collection: 'directus_files',
+      schema: {
+        table: collectionName,
+        column: fieldName,
+        foreign_key_table: 'directus_files',
+        foreign_key_column: 'id',
+        on_update: 'NO ACTION',
+        on_delete: 'SET NULL',
+      },
+      meta: {
+        many_collection: collectionName,
+        many_field: fieldName,
+        one_collection: 'directus_files',
+        one_deselect_action: 'nullify',
+      },
+    }),
+  });
+  console.log(`  [OK] Created relation '${collectionName}.${fieldName} -> directus_files'.`);
 }
 
 /**
