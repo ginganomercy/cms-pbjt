@@ -76,6 +76,8 @@ services:
       RATE_LIMITER_POINTS: "100"
       RATE_LIMITER_DURATION: "60"
       IP_TRUST_PROXY: "true"
+      CONTENT_SECURITY_POLICY_DIRECTIVES__SCRIPT_SRC: "array:'self', 'unsafe-eval', https://static.cloudflareinsights.com"
+      CONTENT_SECURITY_POLICY_DIRECTIVES__CONNECT_SRC: "array:'self', https://*, https://cloudflareinsights.com"
       TZ: ${TZ:-Asia/Jakarta}
     volumes:
       - directus_uploads:/directus/uploads
