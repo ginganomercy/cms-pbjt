@@ -169,7 +169,7 @@ async function ensurePublishWebhookFlow(token, hookUrl) {
       description: 'Hanya memicu rebuild Cloudflare Pages jika item berstatus published, dihapus, atau merupakan pengaturan global',
       status: 'active',
       trigger: 'event',
-      accountability: '$trigger',
+      accountability: 'all',
       options: {
         type: 'action',
         scope: ['items.create', 'items.update', 'items.delete'],
