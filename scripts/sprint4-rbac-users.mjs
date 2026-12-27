@@ -168,7 +168,7 @@ async function ensurePublishWebhookFlow(token, hookUrl) {
       color: '#f59e0b',
       description: 'Hanya memicu rebuild Cloudflare Pages jika item berstatus published, dihapus, atau merupakan pengaturan global',
       status: 'active',
-      trigger: 'hook',
+      trigger: 'event',
       accountability: '$trigger',
       options: {
         type: 'action',

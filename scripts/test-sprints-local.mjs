@@ -490,6 +490,7 @@ async function main() {
 
     // Assert Flow expanded cleanly without adding a second flow
     assert.equal(state.flows.length, 1);
+    assert.equal(state.flows[0].trigger, 'event', 'Flow trigger must be Directus Event Hook (event)');
     assert.equal(state.operations.length, 3);
     assert.ok(state.flows[0].operation, 'Flow must have starting operation wired');
     assert.equal(state.flows[0].options.collections.length, 18, 'Flow must watch all 18 collections');

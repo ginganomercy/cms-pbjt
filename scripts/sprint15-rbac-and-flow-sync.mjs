@@ -122,16 +122,19 @@ async function syncPublishFlowScope(token) {
 
   const flow = flowResp.data[0];
   const currentCols = flow.options?.collections || [];
+  const needsTriggerPatch = flow.trigger !== 'event';
   const needsScopePatch =
     ALL_CONTENT_COLLECTIONS.length !== currentCols.length ||
     ALL_CONTENT_COLLECTIONS.some((c) => !currentCols.includes(c));
 
-  if (needsScopePatch) {
+  if (needsTriggerPatch || needsScopePatch) {
     await apiRequest(`/flows/${flow.id}`, {
       method: 'PATCH',
       token,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        trigger: 'event',
+        accountability: '$trigger',
         options: {
           ...(flow.options || {}),
           type: 'action',
@@ -140,9 +143,11 @@ async function syncPublishFlowScope(token) {
         },
       }),
     });
-    console.log(`[OK] Expanded Flow '${FLOW_NAME}' to watch all ${ALL_CONTENT_COLLECTIONS.length} collections.`);
+    console.log(
+      `[OK] Synced Flow '${FLOW_NAME}' (trigger=event, collections=${ALL_CONTENT_COLLECTIONS.length}).`
+    );
   } else {
-    console.log(`[SKIP] Flow '${FLOW_NAME}' collection scope already up to date.`);
+    console.log(`[SKIP] Flow '${FLOW_NAME}' trigger & collection scope already up to date.`);
   }
 
   const opsResp = await apiRequest(
