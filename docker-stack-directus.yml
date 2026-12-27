@@ -1,0 +1,130 @@
+version: '3.8'
+
+# ==========================================================
+# Stack: pbjt-cms
+# Deskripsi: Headless CMS (Directus 12.8.0 + PostgreSQL 16)
+# Subdomain: https://cms.pbjt.ac.id (terpisah dari wp.pbjt.ac.id)
+# Deploy manual:
+#   set -a && source .env && set +a
+#   docker stack deploy -c docker-stack-directus.yml pbjt-cms
+# ==========================================================
+
+services:
+
+  # ──────────────────────────────────────────────────────
+  # SERVICE: PostgreSQL 16 (Database Directus)
+  # Pin ke manager agar volume pg_data tetap satu node lokal
+  # ──────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DIRECTUS_DB_NAME}
+      POSTGRES_USER: ${DIRECTUS_DB_USER}
+      POSTGRES_PASSWORD: ${DIRECTUS_DB_PASSWORD}
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - directus-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DIRECTUS_DB_USER} -d ${DIRECTUS_DB_NAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 5
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.1'
+          memory: 256M
+
+  # ──────────────────────────────────────────────────────
+  # SERVICE: Directus 12.8.0 (Data Studio & REST API)
+  # Berjalan di port internal 8055, di-proxy oleh NGINX via front-tier
+  # ──────────────────────────────────────────────────────
+  directus:
+    image: directus/directus:12.8.0
+    environment:
+      SECRET: ${DIRECTUS_SECRET}
+      PUBLIC_URL: "https://cms.pbjt.ac.id"
+      ADMIN_EMAIL: ${DIRECTUS_ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${DIRECTUS_ADMIN_PASSWORD}
+
+      DB_CLIENT: "pg"
+      DB_HOST: "postgres"
+      DB_PORT: "5432"
+      DB_DATABASE: ${DIRECTUS_DB_NAME}
+      DB_USER: ${DIRECTUS_DB_USER}
+      DB_PASSWORD: ${DIRECTUS_DB_PASSWORD}
+
+      # Keamanan & Proxy Headers (dibelakang Cloudflare + NGINX)
+      CORS_ENABLED: "true"
+      CORS_ORIGIN: "https://pbjt.ac.id,https://cms.pbjt.ac.id"
+      ASSETS_CACHE_TTL: "7d"
+      RATE_LIMITER_ENABLED: "true"
+      RATE_LIMITER_POINTS: "100"
+      RATE_LIMITER_DURATION: "60"
+      IP_TRUST_PROXY: "true"
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - directus_uploads:/directus/uploads
+      - directus_extensions:/directus/extensions
+    networks:
+      - directus-net     # Internal: hanya Directus <-> PostgreSQL
+      - front-tier       # External: ke NGINX ingress
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8055/server/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+        reservations:
+          cpus: '0.2'
+          memory: 512M
+
+# ==========================================================
+# VOLUMES (Driver local di node manager)
+# ==========================================================
+volumes:
+  pg_data:
+    driver: local
+  directus_uploads:
+    driver: local
+  directus_extensions:
+    driver: local
+
+# ==========================================================
+# NETWORKS
+# front-tier   : shared overlay dengan NGINX ingress (external)
+# directus-net : internal overlay, hanya Directus <-> PostgreSQL
+# ==========================================================
+networks:
+  directus-net:
+    driver: overlay
+    internal: true
+  front-tier:
+    external: true

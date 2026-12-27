@@ -1,0 +1,94 @@
+name: Deploy Directus CMS to Docker Swarm VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Stack & NGINX Config
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Stack YAML
+        run: |
+          python3 -c "import yaml; yaml.safe_load(open('docker-stack-directus.yml'))"
+
+      - name: Prepare SSH Key and Production Env
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          DIRECTUS_DB_NAME: ${{ secrets.DIRECTUS_DB_NAME }}
+          DIRECTUS_DB_USER: ${{ secrets.DIRECTUS_DB_USER }}
+          DIRECTUS_DB_PASSWORD: ${{ secrets.DIRECTUS_DB_PASSWORD }}
+          DIRECTUS_SECRET: ${{ secrets.DIRECTUS_SECRET }}
+          DIRECTUS_ADMIN_EMAIL: ${{ secrets.DIRECTUS_ADMIN_EMAIL }}
+          DIRECTUS_ADMIN_PASSWORD: ${{ secrets.DIRECTUS_ADMIN_PASSWORD }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          {
+            printf 'DIRECTUS_DB_NAME=%s\n' "$DIRECTUS_DB_NAME"
+            printf 'DIRECTUS_DB_USER=%s\n' "$DIRECTUS_DB_USER"
+            printf 'DIRECTUS_DB_PASSWORD=%s\n' "$DIRECTUS_DB_PASSWORD"
+            printf 'DIRECTUS_SECRET=%s\n' "$DIRECTUS_SECRET"
+            printf 'DIRECTUS_ADMIN_EMAIL=%s\n' "$DIRECTUS_ADMIN_EMAIL"
+            printf 'DIRECTUS_ADMIN_PASSWORD=%s\n' "$DIRECTUS_ADMIN_PASSWORD"
+            printf 'TZ=Asia/Jakarta\n'
+          } > .env.deploy
+          chmod 600 .env.deploy
+
+      - name: Sync Files & Deploy Stack via SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR || '/opt/cms-pbjt' }}
+          NGINX_CONF_DIR: ${{ secrets.NGINX_CONF_DIR || '/opt/priv-ingress/conf.d' }}
+          NGINX_RELOAD_CMD: ${{ secrets.NGINX_RELOAD_CMD }}
+        run: |
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${VPS_PORT} -o StrictHostKeyChecking=accept-new"
+
+          # 1. Pastikan direktori target ada di VPS
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" "mkdir -p ${VPS_DEPLOY_DIR}/nginx"
+
+          # 2. Kirim file stack, NGINX config, dan .env secara aman
+          scp -i ~/.ssh/id_deploy -P "${VPS_PORT}" -o StrictHostKeyChecking=accept-new \
+            docker-stack-directus.yml "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/docker-stack-directus.yml"
+          scp -i ~/.ssh/id_deploy -P "${VPS_PORT}" -o StrictHostKeyChecking=accept-new \
+            nginx/cms.pbjt.ac.id.conf "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf"
+          scp -i ~/.ssh/id_deploy -P "${VPS_PORT}" -o StrictHostKeyChecking=accept-new \
+            .env.deploy "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/.env"
+
+          # 3. Deploy stack Docker Swarm dan reload NGINX bila dikonfigurasi
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" bash -s <<EOF
+            set -euo pipefail
+            cd "${VPS_DEPLOY_DIR}"
+            chmod 600 .env
+
+            set -a
+            source .env
+            set +a
+
+            docker stack deploy -c docker-stack-directus.yml pbjt-cms
+
+            if [ -n "${NGINX_CONF_DIR}" ]; then
+              cp "${VPS_DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf" "${NGINX_CONF_DIR}/cms.pbjt.ac.id.conf"
+            fi
+
+            if [ -n "${NGINX_RELOAD_CMD}" ]; then
+              eval "${NGINX_RELOAD_CMD}"
+            fi
+
+            docker stack services pbjt-cms
+          EOF
+
+      - name: Cleanup Local Secrets
+        if: always()
+        run: rm -f ~/.ssh/id_deploy .env.deploy
