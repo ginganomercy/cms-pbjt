@@ -30,6 +30,8 @@ function createMockDirectusState() {
     relations: [],
     items: new Map(),
     files: [],
+    folders: [],
+    presets: [],
     policies: [],
     permissions: [],
     roles: [],
@@ -101,6 +103,15 @@ function startMockDirectusServer(state) {
       state.items.set(name, body.meta?.singleton ? { id: 1 } : []);
       return sendJson(res, 200, { data: body });
     }
+    const collectionPatchMatch = pathname.match(/^\/collections\/([^/]+)$/);
+    if (method === 'PATCH' && collectionPatchMatch) {
+      const col = collectionPatchMatch[1];
+      const existingCol = state.collections.get(col);
+      if (!existingCol) return sendJson(res, 404, { errors: [{ message: `Collection ${col} not found` }] });
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      existingCol.meta = { ...(existingCol.meta || {}), ...(body.meta || {}) };
+      return sendJson(res, 200, { data: existingCol });
+    }
 
     // Fields (simulate Directus 403 on single-field probe, 200 on list)
     const fieldsListMatch = pathname.match(/^\/fields\/([^/]+)$/);
@@ -155,10 +166,54 @@ function startMockDirectusServer(state) {
       const raw = await readBody(req);
       const rawStr = raw.toString('latin1');
       const fnameMatch = rawStr.match(/filename="([^"]+)"/);
+      const folderMatch = rawStr.match(/name="folder"\r?\n\r?\n([^\r\n]+)/);
       const filename = fnameMatch ? fnameMatch[1] : `file-${state.files.length + 1}.bin`;
-      const record = { id: crypto.randomUUID(), filename_download: filename, filesize: raw.length };
+      const record = {
+        id: crypto.randomUUID(),
+        filename_download: filename,
+        folder: folderMatch ? folderMatch[1].trim() : null,
+        filesize: raw.length,
+      };
       state.files.push(record);
       return sendJson(res, 200, { data: record });
+    }
+    const filePatchMatch = pathname.match(/^\/files\/([^/]+)$/);
+    if (method === 'PATCH' && filePatchMatch) {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const file = state.files.find((f) => f.id === filePatchMatch[1]);
+      if (!file) return sendJson(res, 404, { errors: [{ message: 'File not found' }] });
+      Object.assign(file, body);
+      return sendJson(res, 200, { data: file });
+    }
+
+    // Folders
+    if (method === 'GET' && pathname === '/folders') {
+      return sendJson(res, 200, { data: state.folders });
+    }
+    if (method === 'POST' && pathname === '/folders') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: crypto.randomUUID(), parent: body.parent || null, ...body };
+      state.folders.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Presets
+    if (method === 'GET' && pathname === '/presets') {
+      return sendJson(res, 200, { data: state.presets });
+    }
+    if (method === 'POST' && pathname === '/presets') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: state.presets.length + 1, user: null, role: null, bookmark: null, ...body };
+      state.presets.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+    const presetPatchMatch = pathname.match(/^\/presets\/([^/]+)$/);
+    if (method === 'PATCH' && presetPatchMatch) {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const preset = state.presets.find((p) => String(p.id) === presetPatchMatch[1]);
+      if (!preset) return sendJson(res, 404, { errors: [{ message: 'Preset not found' }] });
+      Object.assign(preset, body);
+      return sendJson(res, 200, { data: preset });
     }
 
     // Items
@@ -283,6 +338,13 @@ function startMockDirectusServer(state) {
     }
 
     // Operations
+    if (method === 'GET' && pathname === '/operations') {
+      const flowFilter = url.searchParams.get('filter[flow][_eq]');
+      const matches = flowFilter
+        ? state.operations.filter((o) => o.flow === flowFilter)
+        : state.operations;
+      return sendJson(res, 200, { data: matches });
+    }
     if (method === 'POST' && pathname === '/operations') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
       const record = { id: crypto.randomUUID(), ...body };
@@ -347,14 +409,38 @@ async function main() {
     await runScript('sprint2-seed-global.mjs', env);
     await runScript('sprint3-collections.mjs', env);
     await runScript('sprint4-rbac-users.mjs', env);
+    await runScript('sprint11-media-folders-and-globals.mjs', env);
+    await runScript('sprint12-pages-and-media-slots.mjs', env);
+    await runScript('sprint13-galleries-and-ukm.mjs', env);
+    await runScript('sprint14-academic-and-org.mjs', env);
+    await runScript('sprint15-rbac-and-flow-sync.mjs', env);
 
     const run1Requests = state.requestCount;
     console.log(`Run 1 total API requests: ${run1Requests}`);
 
-    // Assert collections
+    // Assert collections (18/25 Directus Core budget)
     assert.deepEqual(
       Array.from(state.collections.keys()).sort(),
-      ['biaya_kuliah', 'dosen', 'fasilitas', 'kegiatan_ukm', 'pmb_settings', 'posts', 'site_settings']
+      [
+        'akreditasi_items',
+        'biaya_kuliah',
+        'dokumen_akademik',
+        'dosen',
+        'fasilitas',
+        'fasilitas_gallery',
+        'kegiatan_ukm',
+        'kegiatan_ukm_gallery',
+        'page_documents',
+        'page_media',
+        'pages',
+        'pmb_settings',
+        'posts',
+        'posts_gallery',
+        'prodi',
+        'site_settings',
+        'struktur_pimpinan',
+        'ukm_profil',
+      ]
     );
 
     // Assert singletons seeded properly (including pmb_settings despite default_value)
@@ -368,15 +454,26 @@ async function main() {
     assert.equal(pmbSettings.summary_depan.length, 5);
     assert.equal(pmbSettings.summary_belakang.length, 5);
     assert.equal(pmbSettings.registration_url, 'https://pmb.pbjt.ac.id');
-    assert.equal(state.files.length, 5, 'Should upload 4 brochure images + 1 PDF');
+    assert.equal(pmbSettings.jadwal_gelombang_json.length, 4);
+    assert.equal(state.folders.length, 7, 'Should create 7 organized media folders');
+    assert.equal(state.files.length, 6, 'Should upload 4 brochure images + 1 PDF + 1 logo-pbjt-s.png');
+    assert.equal(state.presets.length, 13, 'Should create default table presets for 13 list collections');
+    assert.equal(siteSettings.hero_title, 'Bangun Masa Depan Bersama');
+    assert.ok(siteSettings.logo_header, 'logo_header should be linked');
 
     // Assert biaya_kuliah
     const biayaRows = state.items.get('biaya_kuliah');
     assert.equal(biayaRows.length, 3);
     assert.equal(biayaRows[2].is_highlighted, true);
 
-    // Assert relations (5 pmb_settings + 1 posts + 1 dosen + 1 fasilitas + 1 kegiatan_ukm = 9)
-    assert.equal(state.relations.length, 9);
+    // Assert relations (28 previous + 3 prodi + 1 dokumen_akademik + 1 akreditasi_items + 1 struktur_pimpinan = 34)
+    assert.equal(state.relations.length, 34);
+    const pageMediaRel = state.relations.find((r) => r.collection === 'page_media' && r.field === 'page');
+    assert.equal(pageMediaRel?.meta?.one_field, 'media_items');
+    const pageDocsRel = state.relations.find((r) => r.collection === 'page_documents' && r.field === 'page');
+    assert.equal(pageDocsRel?.meta?.one_field, 'document_items');
+    const postsGalRel = state.relations.find((r) => r.collection === 'posts_gallery' && r.field === 'post_id');
+    assert.equal(postsGalRel?.meta?.one_field, 'gallery');
 
     // Assert RBAC & Users
     assert.equal(state.policies.length, 2);
@@ -388,31 +485,41 @@ async function main() {
     assert.ok(baak && aziz && bot);
     assert.ok(bot.token && bot.token.length >= 32);
 
-    // Editor Kampus: 36 (7 collections * 4 + 2 media * 4); Build Reader: 8 -> total 44
-    assert.equal(state.permissions.length, 44);
+    // Editor Kampus: 80 (18 collections * 4 + 2 media * 4); Build Reader: 19 (18 collections + directus_files) -> total 99
+    assert.equal(state.permissions.length, 99);
 
-    // Assert Flow
+    // Assert Flow expanded cleanly without adding a second flow
     assert.equal(state.flows.length, 1);
     assert.equal(state.operations.length, 3);
     assert.ok(state.flows[0].operation, 'Flow must have starting operation wired');
+    assert.equal(state.flows[0].options.collections.length, 18, 'Flow must watch all 18 collections');
+    const execOp = state.operations.find((o) => o.key === 'check_publish_state');
+    assert.match(execOp.options.code, /posts_gallery/);
 
     console.log('--- Run 2 (Idempotency Check) ---');
     state.requestCount = 0;
     await runScript('sprint2-seed-global.mjs', env);
     await runScript('sprint3-collections.mjs', env);
     await runScript('sprint4-rbac-users.mjs', env);
+    await runScript('sprint11-media-folders-and-globals.mjs', env);
+    await runScript('sprint12-pages-and-media-slots.mjs', env);
+    await runScript('sprint13-galleries-and-ukm.mjs', env);
+    await runScript('sprint14-academic-and-org.mjs', env);
+    await runScript('sprint15-rbac-and-flow-sync.mjs', env);
 
     const run2Requests = state.requestCount;
     console.log(`Run 2 total API requests: ${run2Requests}`);
 
     assert.equal(state.items.get('biaya_kuliah').length, 3, 'No duplicate biaya_kuliah rows');
-    assert.equal(state.files.length, 5, 'No duplicate files uploaded');
+    assert.equal(state.folders.length, 7, 'No duplicate folders created');
+    assert.equal(state.files.length, 6, 'No duplicate files uploaded');
+    assert.equal(state.presets.length, 13, 'No duplicate global presets created');
     assert.equal(state.users.length, 4, 'No duplicate users created');
-    assert.equal(state.permissions.length, 44, 'No duplicate permissions created');
+    assert.equal(state.permissions.length, 99, 'No duplicate permissions created');
     assert.equal(state.flows.length, 1, 'No duplicate flows created');
     assert.ok(run2Requests < RATE_LIMIT_MAX_PER_RUN, `Idempotent rerun exceeded ${RATE_LIMIT_MAX_PER_RUN} requests: ${run2Requests}`);
 
-    console.log('\n[PASS] All local end-to-end assertions for Sprint 2, 3, and 4 succeeded!');
+    console.log('\n[PASS] All local end-to-end assertions for Sprint 2, 3, 4, and 11-15 succeeded!');
   } finally {
     server.close();
   }

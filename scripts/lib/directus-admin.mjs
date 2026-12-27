@@ -125,9 +125,82 @@ export async function authenticate() {
   return resp.data.access_token;
 }
 
+export const MEDIA_FOLDER_NAMES = {
+  GLOBAL_BRANDING: '01 - Global & Branding',
+  PMB: '02 - PMB',
+  BERITA: '03 - Berita',
+  DOSEN_PIMPINAN: '04 - Dosen & Pimpinan',
+  HALAMAN_GALERI: '05 - Halaman & Galeri',
+  AKREDITASI_PRODI: '06 - Akreditasi & Prodi',
+  DOKUMEN_PDF: '07 - Dokumen PDF',
+};
+
+export const CLEAN_WYSIWYG_TOOLBAR = [
+  'bold',
+  'italic',
+  'underline',
+  'custom-heading',
+  'numlist',
+  'bullist',
+  'blockquote',
+  'link',
+  'image',
+  'hr',
+  'removeformat',
+];
+
+export function dividerField(field, title, icon, sort) {
+  return {
+    field,
+    type: 'alias',
+    schema: null,
+    meta: {
+      interface: 'presentation-divider',
+      special: ['alias', 'no-data'],
+      options: {
+        title,
+        icon,
+        color: '#2563EB',
+      },
+      sort,
+    },
+  };
+}
+
+export function makeTranslations(label, singular) {
+  return [
+    { language: 'en-US', translation: label, singular, plural: label },
+    { language: 'id-ID', translation: label, singular, plural: label },
+  ];
+}
+
+export function statusFieldConfig(sort = 1, defaultValue = 'draft') {
+  return {
+    field: 'status',
+    type: 'string',
+    schema: { max_length: 20, is_nullable: false, default_value: defaultValue },
+    meta: {
+      interface: 'select-dropdown',
+      display: 'labels',
+      required: true,
+      width: 'half',
+      sort,
+      options: {
+        choices: [
+          { text: 'Draft (Simpan Sementara)', value: 'draft', color: '#64748B' },
+          { text: 'Published (Tayang di Web)', value: 'published', color: '#10B981' },
+          { text: 'Archived (Arsip)', value: 'archived', color: '#EF4444' },
+        ],
+      },
+    },
+  };
+}
+
 let collectionsCache = null;
 const fieldsCache = new Map();
 let relationsCache = null;
+let foldersCache = null;
+let presetsCache = null;
 
 /**
  * Ensure a collection exists in Directus (create if missing).
@@ -187,9 +260,9 @@ export async function ensureField(token, collectionName, fieldConfig) {
 }
 
 /**
- * Ensure M2O file relation is registered with directus_files.
+ * Ensure any M2O/O2M relation is registered idempotently in Directus.
  */
-export async function ensureFileRelation(token, collectionName, fieldName) {
+export async function ensureRelation(token, relationConfig) {
   if (!relationsCache) {
     const listResp = await apiRequest('/relations?limit=-1', { token });
     relationsCache = new Set(
@@ -199,9 +272,9 @@ export async function ensureFileRelation(token, collectionName, fieldName) {
     );
   }
 
-  const key = `${collectionName}.${fieldName}`;
+  const key = `${relationConfig.collection}.${relationConfig.field}`;
   if (relationsCache.has(key)) {
-    console.log(`  [SKIP] Relation '${key} -> directus_files' exists.`);
+    console.log(`  [SKIP] Relation '${key} -> ${relationConfig.related_collection}' exists.`);
     return;
   }
 
@@ -209,35 +282,136 @@ export async function ensureFileRelation(token, collectionName, fieldName) {
     method: 'POST',
     token,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      collection: collectionName,
-      field: fieldName,
-      related_collection: 'directus_files',
-      schema: {
-        table: collectionName,
-        column: fieldName,
-        foreign_key_table: 'directus_files',
-        foreign_key_column: 'id',
-        on_update: 'NO ACTION',
-        on_delete: 'SET NULL',
-      },
-      meta: {
-        many_collection: collectionName,
-        many_field: fieldName,
-        one_collection: 'directus_files',
-        one_deselect_action: 'nullify',
-      },
-    }),
+    body: JSON.stringify(relationConfig),
   });
   relationsCache.add(key);
-  console.log(`  [OK] Created relation '${key} -> directus_files'.`);
+  console.log(`  [OK] Created relation '${key} -> ${relationConfig.related_collection}'.`);
 }
 
 /**
- * Upload a local asset file idempotently by filename_download.
+ * Ensure M2O file relation is registered with directus_files.
+ */
+export async function ensureFileRelation(token, collectionName, fieldName) {
+  return ensureRelation(token, {
+    collection: collectionName,
+    field: fieldName,
+    related_collection: 'directus_files',
+    schema: {
+      table: collectionName,
+      column: fieldName,
+      foreign_key_table: 'directus_files',
+      foreign_key_column: 'id',
+      on_update: 'NO ACTION',
+      on_delete: 'SET NULL',
+    },
+    meta: {
+      many_collection: collectionName,
+      many_field: fieldName,
+      one_collection: 'directus_files',
+      one_deselect_action: 'nullify',
+    },
+  });
+}
+
+/**
+ * Update collection Studio metadata (translations, icon, sort, display_template, note).
+ */
+export async function ensureCollectionMeta(token, collectionName, metaPatch) {
+  await apiRequest(`/collections/${collectionName}`, {
+    method: 'PATCH',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ meta: metaPatch }),
+  });
+  console.log(`  [OK] Updated Studio metadata for '${collectionName}'.`);
+}
+
+/**
+ * Ensure an organized Directus Media Library folder exists and return its UUID.
+ * @returns {Promise<string>}
+ */
+export async function ensureFolder(token, folderName, parentId = null) {
+  if (!foldersCache) {
+    const resp = await apiRequest('/folders?limit=-1', { token });
+    foldersCache = new Map();
+    if (Array.isArray(resp?.data)) {
+      for (const f of resp.data) {
+        foldersCache.set(`${f.parent || 'root'}::${f.name}`, f.id);
+      }
+    }
+  }
+
+  const key = `${parentId || 'root'}::${folderName}`;
+  if (foldersCache.has(key)) {
+    console.log(`  [SKIP] Folder '${folderName}' exists.`);
+    return foldersCache.get(key);
+  }
+
+  const created = await apiRequest('/folders', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: folderName,
+      ...(parentId ? { parent: parentId } : {}),
+    }),
+  });
+  foldersCache.set(key, created.data.id);
+  console.log(`  [OK] Created media folder '${folderName}' (id=${created.data.id}).`);
+  return created.data.id;
+}
+
+/**
+ * Ensure a global default table/card preset exists for a collection in Directus Studio.
+ */
+export async function ensureCollectionPreset(token, collectionName, presetConfig) {
+  if (!presetsCache) {
+    const resp = await apiRequest('/presets?limit=-1', { token });
+    presetsCache = new Map();
+    if (Array.isArray(resp?.data)) {
+      for (const p of resp.data) {
+        if (!p.user && !p.role && !p.bookmark && p.collection) {
+          presetsCache.set(p.collection, p);
+        }
+      }
+    }
+  }
+
+  const existing = presetsCache.get(collectionName);
+  const payload = {
+    collection: collectionName,
+    layout: presetConfig.layout || 'tabular',
+    layout_query: presetConfig.layout_query || null,
+    layout_options: presetConfig.layout_options || null,
+  };
+
+  if (existing) {
+    await apiRequest(`/presets/${existing.id}`, {
+      method: 'PATCH',
+      token,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    console.log(`  [OK] Updated default Studio table preset for '${collectionName}'.`);
+    return existing.id;
+  }
+
+  const created = await apiRequest('/presets', {
+    method: 'POST',
+    token,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  presetsCache.set(collectionName, created.data);
+  console.log(`  [OK] Created default Studio table preset for '${collectionName}'.`);
+  return created.data.id;
+}
+
+/**
+ * Upload a local asset file idempotently by filename_download into an optional folder.
  * @returns {Promise<string | null>}
  */
-export async function ensureUploadedAsset(token, relativePublicPath, title) {
+export async function ensureUploadedAsset(token, relativePublicPath, title, folderId = null) {
   const fullPath = path.join(PBJT_ASTRO_PUBLIC, relativePublicPath);
   const filename = path.basename(fullPath);
 
@@ -253,8 +427,19 @@ export async function ensureUploadedAsset(token, relativePublicPath, title) {
     { token }
   );
   if (Array.isArray(existing?.data) && existing.data.length > 0) {
-    console.log(`  [SKIP] Asset '${filename}' already uploaded (id=${existing.data[0].id}).`);
-    return existing.data[0].id;
+    const fileRecord = existing.data[0];
+    if (folderId && !fileRecord.folder) {
+      await apiRequest(`/files/${fileRecord.id}`, {
+        method: 'PATCH',
+        token,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: folderId }),
+      });
+      console.log(`  [OK] Organized existing asset '${filename}' into folder.`);
+    } else {
+      console.log(`  [SKIP] Asset '${filename}' already uploaded (id=${fileRecord.id}).`);
+    }
+    return fileRecord.id;
   }
 
   const fileBuffer = await fs.readFile(fullPath);
@@ -264,12 +449,16 @@ export async function ensureUploadedAsset(token, relativePublicPath, title) {
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
     '.pdf': 'application/pdf',
   };
   const contentType = mimeMap[ext] || 'application/octet-stream';
 
   const form = new FormData();
   form.append('title', title);
+  if (folderId) {
+    form.append('folder', folderId);
+  }
   form.append('file', new Blob([fileBuffer], { type: contentType }), filename);
 
   for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
