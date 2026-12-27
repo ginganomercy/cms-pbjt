@@ -67,6 +67,10 @@ services:
       DB_DATABASE: ${DIRECTUS_DB_NAME}
       DB_USER: ${DIRECTUS_DB_USER}
       DB_PASSWORD: ${DIRECTUS_DB_PASSWORD}
+      DB_POOL__MIN: "0"
+      DB_POOL__MAX: "10"
+      DB_POOL__IDLE_TIMEOUT_MILLIS: "10000"
+      DB_POOL__REAP_INTERVAL_MILLIS: "2000"
 
       # Keamanan & Proxy Headers (dibelakang Cloudflare + NGINX)
       CORS_ENABLED: "true"
