@@ -11,59 +11,91 @@ import { fileURLToPath } from 'node:url';
 export const REQUEST_TIMEOUT_MS = 20000;
 export const CUSTOM_USER_AGENT = 'PBJT-CMS-Bootstrap/1.0';
 export const MAX_RETRY_ATTEMPTS = 2;
+const MAX_RATE_LIMIT_RETRIES = 3;
+const DEFAULT_RATE_LIMIT_WAIT_MS = 60000;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const PBJT_ASTRO_PUBLIC = path.resolve(__dirname, '../../../pbjt-astro/public');
 export const DIRECTUS_URL = (process.env.DIRECTUS_URL || 'https://cms.pbjt.ac.id').replace(/\/+$/, '');
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getRateLimitWaitMs(res, parsed) {
+  const retryAfter = res.headers.get('retry-after');
+  if (retryAfter && !Number.isNaN(Number(retryAfter))) {
+    return (Number(retryAfter) + 1) * 1000;
+  }
+  const resetIso = parsed?.errors?.[0]?.extensions?.reset;
+  if (resetIso) {
+    const diff = new Date(resetIso).getTime() - Date.now();
+    if (diff > 0 && diff <= 120000) {
+      return diff + 1500;
+    }
+  }
+  return DEFAULT_RATE_LIMIT_WAIT_MS;
+}
+
 /**
- * Execute HTTP request to Directus API with timeout and structured error reporting.
+ * Execute HTTP request to Directus API with timeout, 429 backoff, and structured error reporting.
  * @param {string} endpoint
  * @param {RequestInit & { token?: string }} [options]
  * @returns {Promise<any>}
  */
 export async function apiRequest(endpoint, options = {}) {
   const { token, headers = {}, ...rest } = options;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  try {
-    const reqHeaders = {
-      'User-Agent': CUSTOM_USER_AGENT,
-      ...headers,
-    };
-    if (token) {
-      reqHeaders.Authorization = `Bearer ${token}`;
-    }
+  for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-    const res = await fetch(`${DIRECTUS_URL}${endpoint}`, {
-      ...rest,
-      headers: reqHeaders,
-      signal: controller.signal,
-    });
-
-    const text = await res.text();
-    let parsed = null;
-    if (text) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = { raw: text.slice(0, 300) };
+    try {
+      const reqHeaders = {
+        'User-Agent': CUSTOM_USER_AGENT,
+        ...headers,
+      };
+      if (token) {
+        reqHeaders.Authorization = `Bearer ${token}`;
       }
-    }
 
-    if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} on ${options.method || 'GET'} ${endpoint}: ${JSON.stringify(parsed)}`);
-      err.status = res.status;
-      err.payload = parsed;
-      throw err;
-    }
+      const res = await fetch(`${DIRECTUS_URL}${endpoint}`, {
+        ...rest,
+        headers: reqHeaders,
+        signal: controller.signal,
+      });
 
-    return parsed;
-  } finally {
-    clearTimeout(timer);
+      const text = await res.text();
+      let parsed = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { raw: text.slice(0, 300) };
+        }
+      }
+
+      if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+        const waitMs = getRateLimitWaitMs(res, parsed);
+        console.warn(`  [RATE LIMIT 429] Menunggu ${Math.ceil(waitMs / 1000)}s sebelum lanjut ${endpoint}...`);
+        await sleep(waitMs);
+        continue;
+      }
+
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status} on ${options.method || 'GET'} ${endpoint}: ${JSON.stringify(parsed)}`);
+        err.status = res.status;
+        err.payload = parsed;
+        throw err;
+      }
+
+      return parsed;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw new Error(`Exceeded rate limit retries on ${endpoint}`);
 }
 
 /**
@@ -93,15 +125,23 @@ export async function authenticate() {
   return resp.data.access_token;
 }
 
+let collectionsCache = null;
+const fieldsCache = new Map();
+let relationsCache = null;
+
 /**
  * Ensure a collection exists in Directus (create if missing).
  */
 export async function ensureCollection(token, collectionConfig) {
   const name = collectionConfig.collection;
-  const listResp = await apiRequest('/collections', { token });
-  const exists = Array.isArray(listResp?.data) && listResp.data.some((c) => c.collection === name);
+  if (!collectionsCache) {
+    const listResp = await apiRequest('/collections', { token });
+    collectionsCache = new Set(
+      Array.isArray(listResp?.data) ? listResp.data.map((c) => c.collection) : []
+    );
+  }
 
-  if (exists) {
+  if (collectionsCache.has(name)) {
     console.log(`[SKIP] Collection '${name}' already exists.`);
     return;
   }
@@ -112,6 +152,8 @@ export async function ensureCollection(token, collectionConfig) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(collectionConfig),
   });
+  collectionsCache.add(name);
+  fieldsCache.set(name, new Set(['id']));
   console.log(`[OK] Created collection '${name}'.`);
 }
 
@@ -120,10 +162,16 @@ export async function ensureCollection(token, collectionConfig) {
  */
 export async function ensureField(token, collectionName, fieldConfig) {
   const fieldName = fieldConfig.field;
-  const listResp = await apiRequest(`/fields/${collectionName}`, { token });
-  const exists = Array.isArray(listResp?.data) && listResp.data.some((f) => f.field === fieldName);
+  let knownFields = fieldsCache.get(collectionName);
+  if (!knownFields) {
+    const listResp = await apiRequest(`/fields/${collectionName}`, { token });
+    knownFields = new Set(
+      Array.isArray(listResp?.data) ? listResp.data.map((f) => f.field) : []
+    );
+    fieldsCache.set(collectionName, knownFields);
+  }
 
-  if (exists) {
+  if (knownFields.has(fieldName)) {
     console.log(`  [SKIP] Field '${collectionName}.${fieldName}' exists.`);
     return;
   }
@@ -134,6 +182,7 @@ export async function ensureField(token, collectionName, fieldConfig) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(fieldConfig),
   });
+  knownFields.add(fieldName);
   console.log(`  [OK] Created field '${collectionName}.${fieldName}'.`);
 }
 
@@ -141,13 +190,18 @@ export async function ensureField(token, collectionName, fieldConfig) {
  * Ensure M2O file relation is registered with directus_files.
  */
 export async function ensureFileRelation(token, collectionName, fieldName) {
-  const listResp = await apiRequest('/relations?limit=-1', { token });
-  const exists =
-    Array.isArray(listResp?.data) &&
-    listResp.data.some((r) => r.collection === collectionName && r.field === fieldName);
+  if (!relationsCache) {
+    const listResp = await apiRequest('/relations?limit=-1', { token });
+    relationsCache = new Set(
+      Array.isArray(listResp?.data)
+        ? listResp.data.map((r) => `${r.collection}.${r.field}`)
+        : []
+    );
+  }
 
-  if (exists) {
-    console.log(`  [SKIP] Relation '${collectionName}.${fieldName} -> directus_files' exists.`);
+  const key = `${collectionName}.${fieldName}`;
+  if (relationsCache.has(key)) {
+    console.log(`  [SKIP] Relation '${key} -> directus_files' exists.`);
     return;
   }
 
@@ -175,7 +229,8 @@ export async function ensureFileRelation(token, collectionName, fieldName) {
       },
     }),
   });
-  console.log(`  [OK] Created relation '${collectionName}.${fieldName} -> directus_files'.`);
+  relationsCache.add(key);
+  console.log(`  [OK] Created relation '${key} -> directus_files'.`);
 }
 
 /**

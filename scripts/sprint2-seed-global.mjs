@@ -204,7 +204,7 @@ async function setupPmbSettings(token) {
   }
 
   const existing = await apiRequest('/items/pmb_settings', { token });
-  if (!existing?.data || !existing.data.academic_year) {
+  if (!Array.isArray(existing?.data?.summary_depan) || existing.data.summary_depan.length === 0) {
     const depanWebp = await ensureUploadedAsset(token, 'image/pmb/poster_pmb_2026_depan.webp', 'Poster PMB 2026 Depan (WebP)');
     const depanPng = await ensureUploadedAsset(token, 'image/pmb/poster_pmb_2026_depan.png', 'Poster PMB 2026 Depan (PNG)');
     const belakangWebp = await ensureUploadedAsset(token, 'image/pmb/poster_pmb_2026_belakang.webp', 'Poster PMB 2026 Belakang (WebP)');

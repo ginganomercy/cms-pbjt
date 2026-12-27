@@ -77,7 +77,7 @@ services:
       CORS_ORIGIN: "https://pbjt.ac.id,https://cms.pbjt.ac.id"
       ASSETS_CACHE_TTL: "7d"
       RATE_LIMITER_ENABLED: "true"
-      RATE_LIMITER_POINTS: "100"
+      RATE_LIMITER_POINTS: "300"
       RATE_LIMITER_DURATION: "60"
       IP_TRUST_PROXY: "true"
       CONTENT_SECURITY_POLICY_DIRECTIVES__SCRIPT_SRC: "array:'self', 'unsafe-eval', https://static.cloudflareinsights.com"

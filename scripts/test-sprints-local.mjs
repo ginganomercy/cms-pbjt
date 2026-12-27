@@ -1,0 +1,409 @@
+#!/usr/bin/env node
+/**
+ * @file test-sprints-local.mjs
+ * @description Local end-to-end integration test suite for Sprint 2, 3, and 4 scripts.
+ * Simulates Directus 12 REST API behaviors (including strict 403 on missing single-field
+ * lookups, singleton default_value behavior, unique slugs, and 100 req/min rate limit).
+ */
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const TEST_ADMIN_EMAIL = 'admin@pbjt.ac.id';
+const TEST_ADMIN_PASSWORD = 'test-admin-password';
+const TEST_ADMIN_TOKEN = 'mock-admin-jwt-token';
+const TEST_HOOK_URL = 'https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/mock-hook';
+const RATE_LIMIT_MAX_PER_RUN = 100;
+
+function createMockDirectusState() {
+  return {
+    requestCount: 0,
+    collections: new Map(),
+    fields: new Map(),
+    relations: [],
+    items: new Map(),
+    files: [],
+    policies: [],
+    permissions: [],
+    roles: [],
+    users: [
+      {
+        id: crypto.randomUUID(),
+        email: TEST_ADMIN_EMAIL,
+        first_name: 'Admin',
+        last_name: 'PBJT',
+        role: 'admin-role',
+        status: 'active',
+      },
+    ],
+    flows: [],
+    operations: [],
+  };
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function startMockDirectusServer(state) {
+  const server = http.createServer(async (req, res) => {
+    state.requestCount += 1;
+
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+
+    // Auth login
+    if (method === 'POST' && pathname === '/auth/login') {
+      const raw = await readBody(req);
+      const body = JSON.parse(raw.toString('utf8'));
+      if (body.email !== TEST_ADMIN_EMAIL || body.password !== TEST_ADMIN_PASSWORD) {
+        return sendJson(res, 401, {
+          errors: [{ message: 'Invalid user credentials.', extensions: { code: 'INVALID_CREDENTIALS' } }],
+        });
+      }
+      return sendJson(res, 200, { data: { access_token: TEST_ADMIN_TOKEN } });
+    }
+
+    // Require admin bearer token for all other routes
+    if (req.headers.authorization !== `Bearer ${TEST_ADMIN_TOKEN}`) {
+      return sendJson(res, 403, { errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }] });
+    }
+
+    // Collections
+    if (method === 'GET' && pathname === '/collections') {
+      return sendJson(res, 200, { data: Array.from(state.collections.values()) });
+    }
+    if (method === 'POST' && pathname === '/collections') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const name = body.collection;
+      if (state.collections.has(name)) {
+        return sendJson(res, 400, { errors: [{ message: `Collection ${name} already exists` }] });
+      }
+      state.collections.set(name, body);
+      state.fields.set(name, [{ field: 'id', type: 'integer', schema: {}, meta: {} }]);
+      state.items.set(name, body.meta?.singleton ? { id: 1 } : []);
+      return sendJson(res, 200, { data: body });
+    }
+
+    // Fields (simulate Directus 403 on single-field probe, 200 on list)
+    const fieldsListMatch = pathname.match(/^\/fields\/([^/]+)$/);
+    if (fieldsListMatch) {
+      const col = fieldsListMatch[1];
+      if (!state.collections.has(col)) {
+        return sendJson(res, 403, { errors: [{ message: "You don't have permission to access this." }] });
+      }
+      if (method === 'GET') {
+        return sendJson(res, 200, { data: state.fields.get(col) });
+      }
+      if (method === 'POST') {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const list = state.fields.get(col);
+        if (list.some((f) => f.field === body.field)) {
+          return sendJson(res, 400, { errors: [{ message: `Field ${col}.${body.field} already exists` }] });
+        }
+        list.push(body);
+        // Simulate Directus singleton default_value behavior (root cause caught earlier)
+        if (state.collections.get(col)?.meta?.singleton && body.schema?.default_value !== undefined) {
+          state.items.get(col)[body.field] = body.schema.default_value;
+        }
+        return sendJson(res, 200, { data: body });
+      }
+    }
+    if (pathname.match(/^\/fields\/[^/]+\/[^/]+$/)) {
+      return sendJson(res, 403, { errors: [{ message: 'Single field probe forbidden as in real Directus 12' }] });
+    }
+
+    // Relations (simulate Directus 12: only /relations and /relations?limit=-1 work, /relations/:col returns 403)
+    if (method === 'GET' && pathname === '/relations') {
+      return sendJson(res, 200, { data: state.relations });
+    }
+    if (method === 'POST' && pathname === '/relations') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      state.relations.push(body);
+      return sendJson(res, 200, { data: body });
+    }
+    if (pathname.startsWith('/relations/')) {
+      return sendJson(res, 403, { errors: [{ message: 'Invalid relation route' }] });
+    }
+
+    // Files
+    if (method === 'GET' && pathname === '/files') {
+      const filenameFilter = url.searchParams.get('filter[filename_download][_eq]');
+      const matches = filenameFilter
+        ? state.files.filter((f) => f.filename_download === filenameFilter)
+        : state.files;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/files') {
+      const raw = await readBody(req);
+      const rawStr = raw.toString('latin1');
+      const fnameMatch = rawStr.match(/filename="([^"]+)"/);
+      const filename = fnameMatch ? fnameMatch[1] : `file-${state.files.length + 1}.bin`;
+      const record = { id: crypto.randomUUID(), filename_download: filename, filesize: raw.length };
+      state.files.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Items
+    const itemMatch = pathname.match(/^\/items\/([^/]+)$/);
+    if (itemMatch) {
+      const col = itemMatch[1];
+      if (!state.collections.has(col)) {
+        return sendJson(res, 403, { errors: [{ message: `Collection ${col} not found` }] });
+      }
+      const isSingleton = state.collections.get(col)?.meta?.singleton;
+      if (method === 'GET') {
+        return sendJson(res, 200, { data: state.items.get(col) });
+      }
+      if (method === 'PATCH' && isSingleton) {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const updated = { ...state.items.get(col), ...body };
+        state.items.set(col, updated);
+        return sendJson(res, 200, { data: updated });
+      }
+      if (method === 'POST' && !isSingleton) {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const rows = Array.isArray(body) ? body : [body];
+        const target = state.items.get(col);
+        for (const r of rows) {
+          target.push({ id: target.length + 1, ...r });
+        }
+        return sendJson(res, 200, { data: body });
+      }
+    }
+
+    // Policies
+    if (method === 'GET' && pathname === '/policies') {
+      const nameFilter = url.searchParams.get('filter[name][_eq]');
+      const matches = nameFilter ? state.policies.filter((p) => p.name === nameFilter) : state.policies;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/policies') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: crypto.randomUUID(), ...body };
+      state.policies.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Permissions
+    if (method === 'GET' && pathname === '/permissions') {
+      const policyFilter = url.searchParams.get('filter[policy][_eq]');
+      const matches = policyFilter
+        ? state.permissions.filter((p) => p.policy === policyFilter)
+        : state.permissions;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/permissions') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: state.permissions.length + 1, ...body };
+      state.permissions.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Roles
+    if (method === 'GET' && pathname === '/roles') {
+      const nameFilter = url.searchParams.get('filter[name][_eq]');
+      const matches = nameFilter ? state.roles.filter((r) => r.name === nameFilter) : state.roles;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/roles') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: crypto.randomUUID(), ...body };
+      state.roles.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Users
+    if (method === 'GET' && pathname === '/users') {
+      const emailFilter = url.searchParams.get('filter[email][_eq]');
+      const matches = emailFilter ? state.users.filter((u) => u.email === emailFilter) : state.users;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/users') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      if (state.users.some((u) => u.email === body.email)) {
+        return sendJson(res, 400, { errors: [{ message: `Duplicate user ${body.email}` }] });
+      }
+      const record = { id: crypto.randomUUID(), ...body };
+      state.users.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+
+    // Flows
+    if (method === 'GET' && pathname === '/flows') {
+      const nameFilter = url.searchParams.get('filter[name][_eq]');
+      const matches = nameFilter ? state.flows.filter((f) => f.name === nameFilter) : state.flows;
+      return sendJson(res, 200, { data: matches });
+    }
+    if (method === 'POST' && pathname === '/flows') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: crypto.randomUUID(), ...body };
+      state.flows.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+    const flowPatchMatch = pathname.match(/^\/flows\/([^/]+)$/);
+    if (method === 'PATCH' && flowPatchMatch) {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const flow = state.flows.find((f) => f.id === flowPatchMatch[1]);
+      if (!flow) return sendJson(res, 404, { errors: [{ message: 'Flow not found' }] });
+      Object.assign(flow, body);
+      return sendJson(res, 200, { data: flow });
+    }
+
+    // Operations
+    if (method === 'POST' && pathname === '/operations') {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const record = { id: crypto.randomUUID(), ...body };
+      state.operations.push(record);
+      return sendJson(res, 200, { data: record });
+    }
+    const opPatchMatch = pathname.match(/^\/operations\/([^/]+)$/);
+    if (method === 'PATCH' && opPatchMatch) {
+      const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const op = state.operations.find((o) => o.id === opPatchMatch[1]);
+      if (!op) return sendJson(res, 404, { errors: [{ message: 'Operation not found' }] });
+      Object.assign(op, body);
+      return sendJson(res, 200, { data: op });
+    }
+
+    return sendJson(res, 404, { errors: [{ message: `Unhandled mock route: ${method} ${pathname}` }] });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+function runScript(scriptName, env) {
+  const scriptPath = path.join(__dirname, scriptName);
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d.toString()));
+    child.stderr.on('data', (d) => (stderr += d.toString()));
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        reject(new Error(`${scriptName} exited with ${code}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+      }
+    });
+  });
+}
+
+async function main() {
+  const state = createMockDirectusState();
+  const { server, port } = await startMockDirectusServer(state);
+  const env = {
+    DIRECTUS_URL: `http://127.0.0.1:${port}`,
+    DIRECTUS_ADMIN_EMAIL: TEST_ADMIN_EMAIL,
+    DIRECTUS_ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+    BAAK_PASSWORD: 'test-baak-password',
+    AZIZ_PASSWORD: 'test-aziz-password',
+    CLOUDFLARE_DEPLOY_HOOK_URL: TEST_HOOK_URL,
+  };
+
+  try {
+    console.log('--- Run 1 (Cold Bootstrap) ---');
+    await runScript('sprint2-seed-global.mjs', env);
+    await runScript('sprint3-collections.mjs', env);
+    await runScript('sprint4-rbac-users.mjs', env);
+
+    const run1Requests = state.requestCount;
+    console.log(`Run 1 total API requests: ${run1Requests}`);
+
+    // Assert collections
+    assert.deepEqual(
+      Array.from(state.collections.keys()).sort(),
+      ['biaya_kuliah', 'dosen', 'fasilitas', 'kegiatan_ukm', 'pmb_settings', 'posts', 'site_settings']
+    );
+
+    // Assert singletons seeded properly (including pmb_settings despite default_value)
+    const siteSettings = state.items.get('site_settings');
+    assert.equal(siteSettings.ticker_active, true);
+    assert.equal(siteSettings.ticker_badge, 'Pengumuman!');
+    assert.match(siteSettings.ticker_text, /2026\/2027/);
+
+    const pmbSettings = state.items.get('pmb_settings');
+    assert.equal(pmbSettings.academic_year, '2026/2027');
+    assert.equal(pmbSettings.summary_depan.length, 5);
+    assert.equal(pmbSettings.summary_belakang.length, 5);
+    assert.equal(pmbSettings.registration_url, 'https://pmb.pbjt.ac.id');
+    assert.equal(state.files.length, 5, 'Should upload 4 brochure images + 1 PDF');
+
+    // Assert biaya_kuliah
+    const biayaRows = state.items.get('biaya_kuliah');
+    assert.equal(biayaRows.length, 3);
+    assert.equal(biayaRows[2].is_highlighted, true);
+
+    // Assert relations (5 pmb_settings + 1 posts + 1 dosen + 1 fasilitas + 1 kegiatan_ukm = 9)
+    assert.equal(state.relations.length, 9);
+
+    // Assert RBAC & Users
+    assert.equal(state.policies.length, 2);
+    assert.equal(state.roles.length, 2);
+    assert.equal(state.users.length, 4); // admin + baak + aziz + astro-builder-bot
+    const baak = state.users.find((u) => u.email === 'baak@pbjt.ac.id');
+    const aziz = state.users.find((u) => u.email === 'aziz_azindani@pbjt.ac.id');
+    const bot = state.users.find((u) => u.email === 'astro-builder-bot@pbjt.ac.id');
+    assert.ok(baak && aziz && bot);
+    assert.ok(bot.token && bot.token.length >= 32);
+
+    // Editor Kampus: 36 (collections+media) + 10 (App Access Minimum) = 46; Build Reader: 8 -> total 54
+    assert.equal(state.permissions.length, 54);
+
+    // Assert Flow
+    assert.equal(state.flows.length, 1);
+    assert.equal(state.operations.length, 3);
+    assert.ok(state.flows[0].operation, 'Flow must have starting operation wired');
+
+    console.log('--- Run 2 (Idempotency Check) ---');
+    state.requestCount = 0;
+    await runScript('sprint2-seed-global.mjs', env);
+    await runScript('sprint3-collections.mjs', env);
+    await runScript('sprint4-rbac-users.mjs', env);
+
+    const run2Requests = state.requestCount;
+    console.log(`Run 2 total API requests: ${run2Requests}`);
+
+    assert.equal(state.items.get('biaya_kuliah').length, 3, 'No duplicate biaya_kuliah rows');
+    assert.equal(state.files.length, 5, 'No duplicate files uploaded');
+    assert.equal(state.users.length, 4, 'No duplicate users created');
+    assert.equal(state.permissions.length, 54, 'No duplicate permissions created');
+    assert.equal(state.flows.length, 1, 'No duplicate flows created');
+    assert.ok(run2Requests < RATE_LIMIT_MAX_PER_RUN, `Idempotent rerun exceeded ${RATE_LIMIT_MAX_PER_RUN} requests: ${run2Requests}`);
+
+    console.log('\n[PASS] All local end-to-end assertions for Sprint 2, 3, and 4 succeeded!');
+  } finally {
+    server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error('\n[FAIL]', err);
+  process.exit(1);
+});

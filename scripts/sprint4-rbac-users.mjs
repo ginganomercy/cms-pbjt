@@ -52,12 +52,25 @@ async function ensurePolicy(token, policyConfig) {
   return created.data.id;
 }
 
-async function ensurePermission(token, policyId, collection, action) {
-  const existing = await apiRequest(
-    `/permissions?filter[policy][_eq]=${encodeURIComponent(policyId)}&filter[collection][_eq]=${encodeURIComponent(collection)}&filter[action][_eq]=${encodeURIComponent(action)}&limit=1`,
-    { token }
-  );
-  if (Array.isArray(existing?.data) && existing.data.length > 0) {
+const policyPermissionsCache = new Map();
+
+async function ensurePermission(token, policyId, collection, action, options = {}) {
+  let existingKeys = policyPermissionsCache.get(policyId);
+  if (!existingKeys) {
+    const existing = await apiRequest(
+      `/permissions?filter[policy][_eq]=${encodeURIComponent(policyId)}&limit=-1`,
+      { token }
+    );
+    existingKeys = new Set(
+      Array.isArray(existing?.data)
+        ? existing.data.map((p) => `${p.collection}:${p.action}`)
+        : []
+    );
+    policyPermissionsCache.set(policyId, existingKeys);
+  }
+
+  const key = `${collection}:${action}`;
+  if (existingKeys.has(key)) {
     return;
   }
 
@@ -69,12 +82,13 @@ async function ensurePermission(token, policyId, collection, action) {
       policy: policyId,
       collection,
       action,
-      permissions: {},
-      validation: {},
-      presets: {},
-      fields: ['*'],
+      permissions: options.permissions ?? {},
+      validation: options.validation ?? {},
+      presets: options.presets ?? {},
+      fields: options.fields ?? ['*'],
     }),
   });
+  existingKeys.add(key);
   console.log(`  [OK] Granted ${action.toUpperCase()} on '${collection}'.`);
 }
 
@@ -285,6 +299,27 @@ async function main() {
     for (const action of ['create', 'read', 'update', 'delete']) {
       await ensurePermission(token, editorPolicyId, mediaCol, action);
     }
+  }
+
+  // App Access Minimum system permissions so non-admin editors can load Studio & update own password
+  await ensurePermission(token, editorPolicyId, 'directus_users', 'read', {
+    permissions: { id: { _eq: '$CURRENT_USER' } },
+  });
+  await ensurePermission(token, editorPolicyId, 'directus_users', 'update', {
+    permissions: { id: { _eq: '$CURRENT_USER' } },
+    fields: ['first_name', 'last_name', 'password', 'avatar', 'language', 'theme_light', 'theme_dark'],
+  });
+  await ensurePermission(token, editorPolicyId, 'directus_presets', 'read', {
+    permissions: { _or: [{ user: { _eq: '$CURRENT_USER' } }, { user: { _null: true } }] },
+  });
+  for (const action of ['create', 'update', 'delete']) {
+    await ensurePermission(token, editorPolicyId, 'directus_presets', action, {
+      permissions: { user: { _eq: '$CURRENT_USER' } },
+      presets: { user: '$CURRENT_USER' },
+    });
+  }
+  for (const sysReadCol of ['directus_roles', 'directus_settings', 'directus_dashboards', 'directus_panels']) {
+    await ensurePermission(token, editorPolicyId, sysReadCol, 'read');
   }
 
   const editorRoleId = await ensureRole(
