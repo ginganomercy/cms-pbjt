@@ -388,8 +388,8 @@ async function main() {
     assert.ok(baak && aziz && bot);
     assert.ok(bot.token && bot.token.length >= 32);
 
-    // Editor Kampus: 36 (collections+media) + 8 (presets CRUD + system read) = 44; Build Reader: 8 -> total 52
-    assert.equal(state.permissions.length, 52);
+    // Editor Kampus: 36 (7 collections * 4 + 2 media * 4); Build Reader: 8 -> total 44
+    assert.equal(state.permissions.length, 44);
 
     // Assert Flow
     assert.equal(state.flows.length, 1);
@@ -408,7 +408,7 @@ async function main() {
     assert.equal(state.items.get('biaya_kuliah').length, 3, 'No duplicate biaya_kuliah rows');
     assert.equal(state.files.length, 5, 'No duplicate files uploaded');
     assert.equal(state.users.length, 4, 'No duplicate users created');
-    assert.equal(state.permissions.length, 52, 'No duplicate permissions created');
+    assert.equal(state.permissions.length, 44, 'No duplicate permissions created');
     assert.equal(state.flows.length, 1, 'No duplicate flows created');
     assert.ok(run2Requests < RATE_LIMIT_MAX_PER_RUN, `Idempotent rerun exceeded ${RATE_LIMIT_MAX_PER_RUN} requests: ${run2Requests}`);
 

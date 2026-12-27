@@ -301,14 +301,6 @@ async function main() {
     }
   }
 
-  // Standard collection-level App Access permissions (no custom row/field rules for Directus 12 Core compatibility)
-  for (const presetAction of ['create', 'read', 'update', 'delete']) {
-    await ensurePermission(token, editorPolicyId, 'directus_presets', presetAction);
-  }
-  for (const sysReadCol of ['directus_roles', 'directus_settings', 'directus_dashboards', 'directus_panels']) {
-    await ensurePermission(token, editorPolicyId, sysReadCol, 'read');
-  }
-
   const editorRoleId = await ensureRole(
     token,
     {
