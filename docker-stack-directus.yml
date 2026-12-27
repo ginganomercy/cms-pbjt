@@ -84,7 +84,7 @@ services:
       - directus-net     # Internal: hanya Directus <-> PostgreSQL
       - front-tier       # External: ke NGINX ingress
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8055/server/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8055/server/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3

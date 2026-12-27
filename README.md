@@ -34,23 +34,18 @@ Di dashboard **Cloudflare Zero Trust > Networks > Tunnels > Public Hostname**:
 - **Service Type:** `HTTP`
 - **Service URL:** `http://ingress_layer_nginx:80`
 
-### 3. GitHub Repository Secrets (`.env` Tetap di Server)
-Masuk ke **GitHub Repo (`ginganomercy/cms-pbjt`) > Settings > Secrets and variables > Actions > New repository secret**, lalu isi **hanya 4 secret SSH berikut** (rahasia `.env` Directus & PostgreSQL tetap tersimpan aman di `/opt/cms-pbjt/.env` pada server):
-
-> **Catatan Jaringan SSH:** Karena server berada di belakang Tailscale (`100.123.78.121`) dan Cloudflare Tunnel (tanpa port SSH publik), gunakan **Self-Hosted Runner** di `swarm-manager` atau tambahkan langkah Tailscale OAuth di workflow jika memakai GitHub-hosted runner.
+### 3. GitHub Repository Secrets (`.env` Tetap di Server + Tailscale CI/CD)
+Masuk ke **GitHub Repo (`ginganomercy/cms-pbjt`) > Settings > Secrets and variables > Actions > New repository secret**, lalu isi **4 secret berikut** (rahasia `.env` Directus & PostgreSQL tetap tersimpan aman di `/opt/cms-pbjt/.env` pada server):
 
 | Secret | Nilai / Keterangan untuk Server Anda |
 |---|---|
-| `VPS_HOST` | IP publik VPS atau IP Tailscale (jika memakai Tailscale/Self-Hosted Runner) |
-| `VPS_PORT` | `22` (atau port SSH custom VPS Anda) |
-| `VPS_USER` | User SSH dengan akses `docker`, `/opt/cms-pbjt`, & `/opt/priv-ingress/conf.d` |
-| `VPS_SSH_KEY` | Private SSH key untuk deploy (format PEM/OpenSSH) |
+| `TAILSCALE_AUTHKEY` | Reusable & Ephemeral Tailscale Auth Key agar runner GitHub terhubung ke Tailnet |
+| `SSH_HOST` | IP Tailscale VPS `swarm-manager` (misal `100.123.78.121`) |
+| `SSH_USER` | `root` (atau user dengan `sudo` NOPASSWD & akses Docker) |
+| `SSH_PRIVATE_KEY` | Private SSH key untuk deploy (format OpenSSH) |
 
-*(Path `/opt/cms-pbjt`, `/opt/priv-ingress/conf.d`, dan reload `ingress_layer_nginx` sudah otomatis diatur di workflow).*
+*(Opsional: `SSH_PORT` jika tidak memakai port `22`. Path `/opt/cms-pbjt`, `/opt/priv-ingress/conf.d`, dan reload `ingress_layer_nginx` sudah otomatis diatur di workflow).*
 
 ### 4. Verifikasi Pasca-Deploy
 Setelah push ke `main` dan workflow **Deploy Directus CMS to Docker Swarm VPS** hijau:
-```bash
-curl -I https://cms.pbjt.ac.id/server/health
-```
-Target output: `HTTP/2 200`. Lalu buka `https://cms.pbjt.ac.id` untuk masuk ke Directus Data Studio.
+Buka `https://cms.pbjt.ac.id/server/ping` (output: `pong`) atau langsung buka `https://cms.pbjt.ac.id` di browser untuk masuk ke Directus Data Studio *(catatan: `/server/health` memang sengaja mengembalikan `403` tanpa token, dan `curl` diblokir oleh rule WAF).*

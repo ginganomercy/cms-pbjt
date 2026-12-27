@@ -8,7 +8,7 @@ on:
 
 jobs:
   deploy:
-    name: Sync Stack & NGINX Config (Server .env Preserved)
+    name: Sync Stack & NGINX Config via Tailscale
     runs-on: ubuntu-latest
 
     steps:
@@ -19,56 +19,87 @@ jobs:
         run: |
           python3 -c "import yaml; yaml.safe_load(open('docker-stack-directus.yml'))"
 
+      - name: Validate Required Secrets
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$TAILSCALE_AUTHKEY" ]; then
+            echo "ERROR: Secrets SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, dan TAILSCALE_AUTHKEY wajib diisi." >&2
+            exit 1
+          fi
+
+      - name: Connect to Tailscale Network
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          ping: ${{ secrets.SSH_HOST }}
+
       - name: Prepare SSH Key
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
 
       - name: Sync Stack & NGINX Config via SSH (Keep Server .env)
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR || '/opt/cms-pbjt' }}
-          NGINX_CONF_DIR: ${{ secrets.NGINX_CONF_DIR || '/opt/priv-ingress/conf.d' }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_DIR: /opt/cms-pbjt
+          NGINX_CONF_DIR: /opt/priv-ingress/conf.d
         run: |
-          SSH_OPTS="-i ~/.ssh/id_deploy -p ${VPS_PORT} -o StrictHostKeyChecking=accept-new"
+          SSH_OPTS="-i ~/.ssh/id_deploy -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new"
 
-          # 1. Pastikan direktori target ada dan .env sudah tersedia di server
-          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" "mkdir -p ${VPS_DEPLOY_DIR}/nginx && test -f ${VPS_DEPLOY_DIR}/.env" || {
-            echo "ERROR: File ${VPS_DEPLOY_DIR}/.env belum ditemukan di server. Buat .env di VPS terlebih dahulu." >&2
-            exit 1
-          }
+          # 1. Upload file stack & NGINX config ke staging /tmp terlebih dahulu
+          ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" "mkdir -p /tmp/pbjt-cms-deploy"
+          scp -i ~/.ssh/id_deploy -P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new \
+            docker-stack-directus.yml "${SSH_USER}@${SSH_HOST}:/tmp/pbjt-cms-deploy/docker-stack.yml"
+          scp -i ~/.ssh/id_deploy -P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new \
+            nginx/cms.pbjt.ac.id.conf "${SSH_USER}@${SSH_HOST}:/tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf"
 
-          # 2. Kirim file stack & NGINX config (TIDAK menyentuh .env server)
-          scp -i ~/.ssh/id_deploy -P "${VPS_PORT}" -o StrictHostKeyChecking=accept-new \
-            docker-stack-directus.yml "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/docker-stack.yml"
-          scp -i ~/.ssh/id_deploy -P "${VPS_PORT}" -o StrictHostKeyChecking=accept-new \
-            nginx/cms.pbjt.ac.id.conf "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf"
-
-          # 3. Deploy stack memakai .env di server & reload NGINX ingress
-          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" bash -s <<EOF
+          # 2. Deploy stack memakai .env yang sudah ada di server & reload ingress_layer_nginx
+          ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" bash -s <<EOF
             set -euo pipefail
-            cd "${VPS_DEPLOY_DIR}"
 
-            set -a
-            source .env
-            set +a
+            SUDO=""
+            if [ "\$(id -u)" -ne 0 ]; then
+              SUDO="sudo -n"
+            fi
 
-            docker stack deploy -c docker-stack.yml pbjt-cms
+            \$SUDO mkdir -p "${DEPLOY_DIR}/nginx"
+            if ! \$SUDO test -f "${DEPLOY_DIR}/.env"; then
+              echo "ERROR: File ${DEPLOY_DIR}/.env belum ditemukan di server." >&2
+              \$SUDO rm -rf /tmp/pbjt-cms-deploy
+              exit 1
+            fi
 
-            cp "${VPS_DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf" "${NGINX_CONF_DIR}/cms.pbjt.ac.id.conf"
-            NGINX_CONT=\$(docker ps -qf "name=ingress_layer_nginx" | head -n 1)
+            \$SUDO cp /tmp/pbjt-cms-deploy/docker-stack.yml "${DEPLOY_DIR}/docker-stack.yml"
+            \$SUDO cp /tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf "${DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf"
+            \$SUDO cp /tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf "${NGINX_CONF_DIR}/cms.pbjt.ac.id.conf"
+            \$SUDO rm -rf /tmp/pbjt-cms-deploy
+
+            \$SUDO bash -c '
+              set -euo pipefail
+              cd "'"${DEPLOY_DIR}"'"
+              set -a
+              source .env
+              set +a
+              docker stack deploy -c docker-stack.yml pbjt-cms
+            '
+
+            NGINX_CONT=\$(\$SUDO docker ps -qf "name=ingress_layer_nginx" | head -n 1)
             if [ -z "\$NGINX_CONT" ]; then
               echo "ERROR: Container ingress_layer_nginx tidak ditemukan" >&2
               exit 1
             fi
 
-            docker exec "\$NGINX_CONT" nginx -t && docker exec "\$NGINX_CONT" nginx -s reload
-            docker stack services pbjt-cms
+            \$SUDO docker exec "\$NGINX_CONT" nginx -t && \$SUDO docker exec "\$NGINX_CONT" nginx -s reload
+            \$SUDO docker stack services pbjt-cms
           EOF
 
       - name: Cleanup Local SSH Key
