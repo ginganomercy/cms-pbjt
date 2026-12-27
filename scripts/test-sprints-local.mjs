@@ -212,6 +212,21 @@ function startMockDirectusServer(state) {
     }
     if (method === 'POST' && pathname === '/permissions') {
       const body = JSON.parse((await readBody(req)).toString('utf8'));
+      const hasCustomFilter =
+        (body.permissions && Object.keys(body.permissions).length > 0) ||
+        (body.validation && Object.keys(body.validation).length > 0) ||
+        (body.presets && Object.keys(body.presets).length > 0) ||
+        (Array.isArray(body.fields) && !(body.fields.length === 1 && body.fields[0] === '*'));
+      if (hasCustomFilter) {
+        return sendJson(res, 403, {
+          errors: [
+            {
+              message: 'custom_permission_rules_enabled is a restricted resource.',
+              extensions: { category: 'custom_permission_rules_enabled', code: 'RESOURCE_RESTRICTED' },
+            },
+          ],
+        });
+      }
       const record = { id: state.permissions.length + 1, ...body };
       state.permissions.push(record);
       return sendJson(res, 200, { data: record });
@@ -373,8 +388,8 @@ async function main() {
     assert.ok(baak && aziz && bot);
     assert.ok(bot.token && bot.token.length >= 32);
 
-    // Editor Kampus: 36 (collections+media) + 10 (App Access Minimum) = 46; Build Reader: 8 -> total 54
-    assert.equal(state.permissions.length, 54);
+    // Editor Kampus: 36 (collections+media) + 8 (presets CRUD + system read) = 44; Build Reader: 8 -> total 52
+    assert.equal(state.permissions.length, 52);
 
     // Assert Flow
     assert.equal(state.flows.length, 1);
@@ -393,7 +408,7 @@ async function main() {
     assert.equal(state.items.get('biaya_kuliah').length, 3, 'No duplicate biaya_kuliah rows');
     assert.equal(state.files.length, 5, 'No duplicate files uploaded');
     assert.equal(state.users.length, 4, 'No duplicate users created');
-    assert.equal(state.permissions.length, 54, 'No duplicate permissions created');
+    assert.equal(state.permissions.length, 52, 'No duplicate permissions created');
     assert.equal(state.flows.length, 1, 'No duplicate flows created');
     assert.ok(run2Requests < RATE_LIMIT_MAX_PER_RUN, `Idempotent rerun exceeded ${RATE_LIMIT_MAX_PER_RUN} requests: ${run2Requests}`);
 

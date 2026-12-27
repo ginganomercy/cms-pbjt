@@ -301,22 +301,9 @@ async function main() {
     }
   }
 
-  // App Access Minimum system permissions so non-admin editors can load Studio & update own password
-  await ensurePermission(token, editorPolicyId, 'directus_users', 'read', {
-    permissions: { id: { _eq: '$CURRENT_USER' } },
-  });
-  await ensurePermission(token, editorPolicyId, 'directus_users', 'update', {
-    permissions: { id: { _eq: '$CURRENT_USER' } },
-    fields: ['first_name', 'last_name', 'password', 'avatar', 'language', 'theme_light', 'theme_dark'],
-  });
-  await ensurePermission(token, editorPolicyId, 'directus_presets', 'read', {
-    permissions: { _or: [{ user: { _eq: '$CURRENT_USER' } }, { user: { _null: true } }] },
-  });
-  for (const action of ['create', 'update', 'delete']) {
-    await ensurePermission(token, editorPolicyId, 'directus_presets', action, {
-      permissions: { user: { _eq: '$CURRENT_USER' } },
-      presets: { user: '$CURRENT_USER' },
-    });
+  // Standard collection-level App Access permissions (no custom row/field rules for Directus 12 Core compatibility)
+  for (const presetAction of ['create', 'read', 'update', 'delete']) {
+    await ensurePermission(token, editorPolicyId, 'directus_presets', presetAction);
   }
   for (const sysReadCol of ['directus_roles', 'directus_settings', 'directus_dashboards', 'directus_panels']) {
     await ensurePermission(token, editorPolicyId, sysReadCol, 'read');
