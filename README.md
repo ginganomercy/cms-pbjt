@@ -28,32 +28,25 @@ git remote add origin https://github.com/ginganomercy/cms-pbjt.git
 git push -u origin main
 ```
 
-### 2. DNS Cloudflare
-Di dashboard Cloudflare zone `pbjt.ac.id`:
-- Tambahkan **A Record** (atau CNAME Tunnel jika `priv-ingress` lewat Cloudflare Tunnel): `cms` → `<IP_PUBLIC_VPS_ANDA>`
-- **Proxy status:** Proxied (Orange Cloud)
-- **SSL/TLS mode:** Full (atau Full Strict jika origin pakai sertifikat Cloudflare/Let's Encrypt).
+### 2. Cloudflare Zero Trust Tunnel Route
+Di dashboard **Cloudflare Zero Trust > Networks > Tunnels > Public Hostname**:
+- **Subdomain:** `cms` | **Domain:** `pbjt.ac.id` (`cms.pbjt.ac.id`)
+- **Service Type:** `HTTP`
+- **Service URL:** `http://ingress_layer_nginx:80`
 
-### 3. GitHub Repository Secrets
-Masuk ke **GitHub Repo (`ginganomercy/cms-pbjt`) > Settings > Secrets and variables > Actions > New repository secret**, lalu isi:
+### 3. GitHub Repository Secrets (`.env` Tetap di Server)
+Masuk ke **GitHub Repo (`ginganomercy/cms-pbjt`) > Settings > Secrets and variables > Actions > New repository secret**, lalu isi **hanya 4 secret SSH berikut** (rahasia `.env` Directus & PostgreSQL tetap tersimpan aman di `/opt/cms-pbjt/.env` pada server):
 
-> **Catatan Jaringan SSH:** GitHub Actions runner publik tidak bisa terhubung ke IP private Tailscale (`100.123.78.121`). Gunakan **IP Publik VPS** pada `VPS_HOST` (atau gunakan Self-Hosted Runner / Tailscale GitHub Action jika port SSH hanya dibuka di Tailscale).
+> **Catatan Jaringan SSH:** Karena server berada di belakang Tailscale (`100.123.78.121`) dan Cloudflare Tunnel (tanpa port SSH publik), gunakan **Self-Hosted Runner** di `swarm-manager` atau tambahkan langkah Tailscale OAuth di workflow jika memakai GitHub-hosted runner.
 
 | Secret | Nilai / Keterangan untuk Server Anda |
 |---|---|
-| `VPS_HOST` | IP publik VPS `swarm-manager` |
+| `VPS_HOST` | IP publik VPS atau IP Tailscale (jika memakai Tailscale/Self-Hosted Runner) |
 | `VPS_PORT` | `22` (atau port SSH custom VPS Anda) |
-| `VPS_USER` | User SSH dengan akses `docker` & `/opt/cms-pbjt` (misal `root` atau `syslinux` dengan sudoers) |
+| `VPS_USER` | User SSH dengan akses `docker`, `/opt/cms-pbjt`, & `/opt/priv-ingress/conf.d` |
 | `VPS_SSH_KEY` | Private SSH key untuk deploy (format PEM/OpenSSH) |
-| `VPS_DEPLOY_DIR` | `/opt/cms-pbjt` *(sudah menjadi default workflow)* |
-| `NGINX_CONF_DIR` | `/opt/priv-ingress/conf.d` *(sudah menjadi default workflow)* |
-| `NGINX_RELOAD_CMD` | `docker exec <NAMA_CONTAINER_NGINX> nginx -t && docker exec <NAMA_CONTAINER_NGINX> nginx -s reload` |
-| `DIRECTUS_DB_NAME` | `pbjt_directus` |
-| `DIRECTUS_DB_USER` | `pbjt_cms_user` |
-| `DIRECTUS_DB_PASSWORD` | Password random kuat (`openssl rand -hex 24`) |
-| `DIRECTUS_SECRET` | String random acak 64 karakter (`openssl rand -hex 32`) |
-| `DIRECTUS_ADMIN_EMAIL` | `admin@pbjt.ac.id` |
-| `DIRECTUS_ADMIN_PASSWORD` | Password admin awal yang kuat |
+
+*(Path `/opt/cms-pbjt`, `/opt/priv-ingress/conf.d`, dan reload `ingress_layer_nginx` sudah otomatis diatur di workflow).*
 
 ### 4. Verifikasi Pasca-Deploy
 Setelah push ke `main` dan workflow **Deploy Directus CMS to Docker Swarm VPS** hijau:
