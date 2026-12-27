@@ -55,12 +55,14 @@ jobs:
         run: |
           SSH_OPTS="-i ~/.ssh/id_deploy -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new"
 
-          # 1. Upload file stack & NGINX config ke staging /tmp terlebih dahulu
+          # 1. Upload file stack, NGINX config, dan scripts ke staging /tmp terlebih dahulu
           ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" "mkdir -p /tmp/pbjt-cms-deploy"
           scp -i ~/.ssh/id_deploy -P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new \
             docker-stack-directus.yml "${SSH_USER}@${SSH_HOST}:/tmp/pbjt-cms-deploy/docker-stack.yml"
           scp -i ~/.ssh/id_deploy -P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new \
             nginx/cms.pbjt.ac.id.conf "${SSH_USER}@${SSH_HOST}:/tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf"
+          scp -r -i ~/.ssh/id_deploy -P "${SSH_PORT}" -o StrictHostKeyChecking=accept-new \
+            scripts "${SSH_USER}@${SSH_HOST}:/tmp/pbjt-cms-deploy/scripts"
 
           # 2. Deploy stack memakai .env yang sudah ada di server & reload ingress_layer_nginx
           ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" bash -s <<EOF
@@ -71,7 +73,7 @@ jobs:
               SUDO="sudo -n"
             fi
 
-            \$SUDO mkdir -p "${DEPLOY_DIR}/nginx"
+            \$SUDO mkdir -p "${DEPLOY_DIR}/nginx" "${DEPLOY_DIR}/scripts"
             if ! \$SUDO test -f "${DEPLOY_DIR}/.env"; then
               echo "ERROR: File ${DEPLOY_DIR}/.env belum ditemukan di server." >&2
               \$SUDO rm -rf /tmp/pbjt-cms-deploy
@@ -81,6 +83,9 @@ jobs:
             \$SUDO cp /tmp/pbjt-cms-deploy/docker-stack.yml "${DEPLOY_DIR}/docker-stack.yml"
             \$SUDO cp /tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf "${DEPLOY_DIR}/nginx/cms.pbjt.ac.id.conf"
             \$SUDO cp /tmp/pbjt-cms-deploy/cms.pbjt.ac.id.conf "${NGINX_CONF_DIR}/cms.pbjt.ac.id.conf"
+            \$SUDO rm -rf "${DEPLOY_DIR}/scripts"
+            \$SUDO cp -r /tmp/pbjt-cms-deploy/scripts "${DEPLOY_DIR}/scripts"
+            \$SUDO chmod +x "${DEPLOY_DIR}/scripts/"*.mjs
             \$SUDO rm -rf /tmp/pbjt-cms-deploy
 
             \$SUDO bash -c '
